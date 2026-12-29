@@ -1,11 +1,14 @@
-#!/bin/zsh
-# Compile everything in parallel.
-cd "${0:A:h}"
-F=(-framework IOKit -framework CoreGraphics -framework CoreFoundation)
+#!/bin/zsh -f
+# Test the hub code on a simulated dock, then compile everything in parallel.
+cd "${0:A:h}" || exit 1
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+W=(-O2 -Wall -Wextra -Wconversion -Wformat=2 -Werror -Wno-deprecated-declarations -fstack-protector-strong -D_FORTIFY_SOURCE=2)
 pids=()
-clang -w src/docksplit.c -o docksplit $F & pids+=($!)
-clang -w src/probe.c -o probe $F & pids+=($!)
-clang -w src/modes.c -o modes -framework CoreGraphics -F/System/Library/PrivateFrameworks -framework SkyLight & pids+=($!)
-swiftc -O src/menubar.swift -o menubar & pids+=($!)
-for p in $pids; do wait $p || { echo "Build failed. Are the Xcode Command Line Tools installed?"; exit 1; }; done
+( T=$(mktemp -d) && trap 'rm -rf "$T"' EXIT && clang $W[2,-2] -g -fsanitize=address,undefined tests/fake_hub_test.c -o $T/test && $T/test ) & pids+=($!)
+clang $W src/docksplit.c -o docksplit -framework IOKit -framework CoreFoundation & pids+=($!)
+clang $W src/modes.c -o modes -framework ApplicationServices -F/System/Library/PrivateFrameworks -framework SkyLight & pids+=($!)
+swiftc -O -warnings-as-errors src/menubar.swift -o menubar & pids+=($!)
+failed=0
+for p in $pids; do wait $p || failed=1; done
+(( failed )) && { echo "Build failed."; exit 1; }
 echo built

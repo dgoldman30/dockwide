@@ -24,6 +24,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         p.arguments = args
         p.currentDirectoryURL = folder
         p.standardOutput = pipe
+        p.environment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "HOME": NSHomeDirectory()]
         do { try p.run() } catch { return (false, "\(error)") }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
@@ -80,7 +81,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
             show(0)
             // Different dock or cable: make sure our monitor isn't stuck on the wide picture.
             let stuck = ext.contains { CGDisplayVendorNumber($0) == vendor && CGDisplayModelNumber($0) == product && CGDisplayPixelsWide($0) == 3840 }
-            return stuck ? perform("modes", "normal") : (busy = false)
+            return stuck ? perform("dockwide", "normal") : (busy = false)
         }
         misses = 0
         let settled = count == monitors                     // same answer twice in a row
@@ -88,7 +89,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard settled, handled != count else { busy = false; return }
         handled = count
         if count == 2, enabled { perform("dockwide", "auto") }
-        else if count == 1 { perform("modes", "normal") }
+        else if count == 1 { perform("dockwide", "normal") }
         else { busy = false }
     }
 

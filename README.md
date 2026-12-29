@@ -15,13 +15,13 @@ macOS doesn't support DisplayPort MST, so a Mac plugged into this dock shows the
 
 ## Install
 
-Put this folder somewhere permanent, connect the dock with both monitors, then:
+Put this folder somewhere permanent inside your home folder, connect the dock with both monitors, then:
 
 ```
 ./setup.sh
 ```
 
-It builds the tools, makes a display profile from your own monitor's data, asks for your password to install that one file in `/Library/Displays`, and starts a small menu bar switch that opens at login. Then unplug the dock for 10 seconds and plug it back in. If the monitors stay mirrored, restart your Mac.
+Read the scripts first; they're short. `setup.sh` builds and tests the tools, makes a display profile from your own monitor's data, asks for your password to install that one file in `/Library/Displays`, and starts a small menu bar switch that opens at login. Then unplug the dock for 10 seconds and plug it back in. If the monitors stay mirrored, restart your Mac.
 
 ## Use
 
@@ -42,12 +42,13 @@ macOS sees one big screen, so a window manager such as [Rectangle](https://recta
 
 - One 3840×1080 desktop, not two separate displays. Full-screen apps and the Dock span both monitors.
 - Each monitor gets 1920×1080 at 60 Hz, even if it can do more.
-- The profile belongs to the monitor macOS sees through the dock. If you swap monitors, run `./uninstall.sh`, delete `profile.plist` and `monitor`, and run `./setup.sh` again.
+- The profile belongs to the monitor macOS sees through the dock. If you swap monitors, run `./uninstall.sh`, then `./setup.sh` again.
 
 ## What it changes
 
 - **On the dock:** one byte of volatile memory. Unplugging the dock resets it. There is no firmware or flash write in this code.
 - **On the Mac:** one display profile in `/Library/Displays` and one LaunchAgent, `local.dockwide`.
+- **Nothing else:** no network access, no dependencies, and no root process. See [SECURITY.md](SECURITY.md).
 
 ## Credits
 

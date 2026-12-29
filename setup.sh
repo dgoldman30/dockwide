@@ -1,26 +1,52 @@
-#!/bin/zsh
+#!/bin/zsh -f
 # Build, make a profile for YOUR monitor, install it (asks for your password), and start the menu bar switch.
+# Don't run this with sudo. It uses sudo for one step: creating one file in /Library/Displays.
 set -e
-cd "${0:A:h}"
+cd "${0:A:h}" || exit 1
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# The ids become part of a path used with sudo, so accept short hex numbers only.
+read_ids() {
+  [[ -f monitor && ! -L monitor ]] && read -r V P < monitor && [[ "$V" =~ '^[0-9a-f]{1,4}$' && "$P" =~ '^[0-9a-f]{1,4}$' ]]
+}
+[[ $EUID -ne 0 ]] || { echo "Run this without sudo."; exit 1; }
 [[ "$(uname -m)" == x86_64 && "$(sysctl -in sysctl.proc_translated)" != 1 ]] || { echo "Intel Macs only for now. See docs/NOTES.md."; exit 1; }
+# The app starts at login from this folder, so nobody else may be able to change it.
+[[ -O . && -z "$(find . -maxdepth 0 -perm +022)" ]] || { echo "Other users can change this folder. Move it into your home folder, or run: chmod go-w ."; exit 1; }
+
 ./build.sh
-./docksplit status || { echo "No supported dock found."; exit 1; }
+./docksplit status || exit 1
 [[ "$(./docksplit sinks)" == 2 ]] || { echo "Connect two monitors to the dock first."; exit 1; }
-[[ -e profile.plist ]] || /usr/bin/python3 -I src/make-profile.py "$PWD"
-read -r V P < monitor
+/usr/bin/python3 -I src/make-profile.py "$PWD"
+read_ids || { echo "Unexpected monitor ids, stopping."; exit 1; }
+
 D=/Library/Displays/Contents/Resources/Overrides/DisplayVendorID-$V
-if [[ -e $D/DisplayProductID-$P ]]; then
-  cmp -s $D/DisplayProductID-$P profile.plist || { echo "A different profile for this monitor already exists. Not overwriting it: $D/DisplayProductID-$P"; exit 1; }
+F=$D/DisplayProductID-$P
+if [[ -e $F ]]; then
+  cmp -s $F profile.plist || { echo "A different profile for this monitor already exists. Not overwriting it: $F"; exit 1; }
 else
-  sudo mkdir -p $D && sudo install -m 644 -o root -g wheel profile.plist $D/DisplayProductID-$P
+  echo "Your password is needed to create this file: $F"
+  # profile.plist is opened as you, not as root.
+  sudo /bin/sh -c 'umask 022 && mkdir -p "$1" && set -C && cat > "$2"' sh "$D" "$F" < profile.plist
+  cmp -s $F profile.plist || { echo "The profile was not installed correctly."; exit 1; }
 fi
+
 touch enabled
 A=~/Library/LaunchAgents/local.dockwide.plist
-mkdir -p ${A:h}; rm -f $A
-/usr/libexec/PlistBuddy -c "Add :Label string local.dockwide" -c "Add :ProgramArguments array" -c "Add :ProgramArguments:0 string $PWD/menubar" \
-  -c "Add :WorkingDirectory string $PWD" -c "Add :RunAtLoad bool true" -c "Add :KeepAlive dict" -c "Add :KeepAlive:SuccessfulExit bool false" -c "Add :ProcessType string Interactive" \
-  -c "Add :StandardOutPath string $PWD/log.txt" -c "Add :StandardErrorPath string $PWD/log.txt" $A >/dev/null
-launchctl bootout gui/$(id -u)/local.dockwide 2>/dev/null || true
-launchctl bootstrap gui/$(id -u) $A
+mkdir -p ${A:h}
+T=$(mktemp)
+plutil -create xml1 $T
+plutil -insert Label -string local.dockwide $T
+plutil -insert ProgramArguments -json '[]' $T
+plutil -insert ProgramArguments.0 -string "$PWD/menubar" $T
+plutil -insert WorkingDirectory -string "$PWD" $T
+plutil -insert RunAtLoad -bool true $T
+plutil -insert KeepAlive -json '{"SuccessfulExit":false}' $T
+plutil -insert ProcessType -string Interactive $T
+plutil -insert Umask -integer 63 $T
+plutil -insert StandardOutPath -string "$PWD/log.txt" $T
+plutil -insert StandardErrorPath -string "$PWD/log.txt" $T
+mv -f $T $A
+launchctl bootout gui/$EUID/local.dockwide 2>/dev/null || true
+launchctl bootstrap gui/$EUID $A
 echo "Done. Unplug the dock for 10 seconds, plug it back in, and give it about 15 seconds to split."
 echo "If it stays mirrored, restart your Mac. Keep this folder where it is."

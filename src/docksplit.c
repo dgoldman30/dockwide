@@ -1,56 +1,194 @@
 // SPDX-License-Identifier: LGPL-2.1-or-later
-// Switches the Synaptics VMM6210 hub in a Razer USB 4 Dock between mirror and split. usage: docksplit status|sinks|on|off|combined
-// Writes exactly ONE byte of volatile hub RAM (0x90000280, low nibble 3=mirror 2=split).
-// Never touches flash/firmware. Unplugging the dock resets it.
+//
+// Switches the Synaptics VMM6210 hub in a Razer USB 4 Dock between mirror and split.
+// usage: docksplit status | sinks | on | off
+//
+// Safety rules this file keeps:
+//   - Only four hub commands can be sent: open, close, read memory, write memory.
+//   - Memory is written in exactly one place: one byte at MODE_ADDR, to mirror or split.
+//   - The chip id and settings signature must match before that write.
+//   - The hub must echo back the address, length and value before the write is triggered.
+//   - Only one copy talks to the hub at a time.
+// There is no flash or firmware command here. Unplugging the dock resets the byte.
+#include <fcntl.h>
+#include <limits.h>
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <unistd.h>
-#include <CoreGraphics/CoreGraphics.h>
+
+enum { // DisplayPort (DPCD) registers
+    DPCD_SINK_COUNT = 0x200,
+    DPCD_BRANCH_ID = 0x500,
+    RC_CAPS = 0x4B0,
+    RC_COMMAND = 0x4B2,
+    RC_LENGTH = 0x4B8,
+    RC_OFFSET = 0x4BC,
+    RC_DATA = 0x4C0,
+};
+enum { CMD_OPEN = 0x01, CMD_CLOSE = 0x02, CMD_WRITE_MEMORY = 0x21, CMD_READ_MEMORY = 0x31, CMD_BUSY = 0x80 };
+enum { MODE_SPLIT = 2, MODE_MIRROR = 3 };
+
+static const uint32_t SIGNATURE_ADDR = 0x90000240;
+static const uint32_t MODE_ADDR = 0x90000280;
+static const uint8_t SIGNATURE[4] = {0x30, 0x00, 0x87, 0x83};
+
+// Transport: read or write DPCD registers. Returns true only if the whole transfer worked.
+static bool aux_read(uint32_t reg, uint8_t *buf, uint32_t len);
+static bool aux_write(uint32_t reg, const uint8_t *buf, uint32_t len);
+
+static bool hub_command(uint8_t command) {
+    if (command != CMD_OPEN && command != CMD_CLOSE && command != CMD_READ_MEMORY && command != CMD_WRITE_MEMORY) return false;
+    const uint8_t start = (uint8_t)(command | CMD_BUSY);
+    if (!aux_write(RC_COMMAND, &start, 1)) return false;
+    for (int i = 0; i < 1000; i++) {
+        uint8_t reply[2]; // command, result
+        if (!aux_read(RC_COMMAND, reply, sizeof reply)) return false;
+        if (!(reply[0] & CMD_BUSY)) return reply[1] == 0;
+        usleep(1000);
+    }
+    return false;
+}
+
+// Write a register and make sure the hub really holds the value.
+static bool set_checked(uint32_t reg, const uint8_t *value, uint32_t len) {
+    uint8_t echo[8];
+    return len <= sizeof echo && aux_write(reg, value, len) && aux_read(reg, echo, len) && memcmp(echo, value, len) == 0;
+}
+
+static bool set_u32(uint32_t reg, uint32_t v) {
+    const uint8_t bytes[4] = {(uint8_t)v, (uint8_t)(v >> 8), (uint8_t)(v >> 16), (uint8_t)(v >> 24)};
+    return set_checked(reg, bytes, sizeof bytes);
+}
+
+static bool hub_open(void) {
+    uint8_t caps = 0;
+    if (!aux_read(RC_CAPS, &caps, 1) || !(caps & 0x04)) return false;
+    hub_command(CMD_CLOSE); // clear a session left behind by a crash; may fail harmlessly
+    return aux_write(RC_DATA, (const uint8_t *)"PRIUS", 5) && set_u32(RC_OFFSET, 0) && set_u32(RC_LENGTH, 5) && hub_command(CMD_OPEN);
+}
+
+static bool hub_close(void) { return set_u32(RC_LENGTH, 0) && hub_command(CMD_CLOSE); }
+
+static bool hub_read16(uint32_t addr, uint8_t out[16]) {
+    return set_u32(RC_OFFSET, addr) && set_u32(RC_LENGTH, 16) && hub_command(CMD_READ_MEMORY) && aux_read(RC_DATA, out, 16);
+}
+
+// The current mode byte, or -1 if this isn't the settings layout we know.
+static int read_mode(void) {
+    uint8_t block[16];
+    if (!hub_read16(SIGNATURE_ADDR, block) || memcmp(block, SIGNATURE, sizeof SIGNATURE) != 0) return -1;
+    if (!hub_read16(MODE_ADDR, block)) return -1;
+    const int mode = block[0] & 0x0F;
+    return mode == MODE_SPLIT || mode == MODE_MIRROR ? block[0] : -1;
+}
+
+static bool write_mode(int current, int mode) {
+    if (current < 0 || (mode != MODE_SPLIT && mode != MODE_MIRROR)) return false;
+    const uint8_t value = (uint8_t)((current & 0xF0) | mode);
+    return set_checked(RC_DATA, &value, 1) && set_u32(RC_OFFSET, MODE_ADDR) && set_u32(RC_LENGTH, 1) && hub_command(CMD_WRITE_MEMORY) &&
+           read_mode() == value;
+}
+
+static bool is_vmm6210(void) {
+    uint8_t id[9]; // OUI (3), device id (6, of which the last two are the chip number)
+    return aux_read(DPCD_BRANCH_ID, id, sizeof id) && id[0] == 0x90 && id[1] == 0xCC && id[2] == 0x24 && id[7] == 0x62 && id[8] == 0x10;
+}
+
+static int run(const char *action) {
+    const bool sinks = !strcmp(action, "sinks"), on = !strcmp(action, "on"), off = !strcmp(action, "off");
+    if (!sinks && !on && !off && strcmp(action, "status") != 0) return puts("usage: docksplit status | sinks | on | off"), 64;
+
+    uint8_t count = 0;
+    if (!aux_read(DPCD_SINK_COUNT, &count, 1)) return puts("could not read the dock"), 1;
+    count &= 0x3F;
+    if (sinks) return printf("%d\n", count), 0;
+
+    if (!hub_open()) return hub_close(), puts("the dock refused the control channel"), 1;
+    int mode = read_mode();
+    bool ok = mode >= 0;
+    if (!ok) puts("unknown dock settings, leaving them alone");
+    const int wanted = on ? MODE_SPLIT : MODE_MIRROR;
+    if (ok && (on || off) && (mode & 0x0F) != wanted) {
+        ok = write_mode(mode, wanted);
+        if (!ok) puts("the dock did not accept the change");
+        mode = read_mode();
+    }
+    hub_close();
+    if (mode >= 0) printf("dock mode: %s\nmonitors on dock: %d\n", (mode & 0x0F) == MODE_SPLIT ? "split" : "mirror", count);
+    return ok ? 0 : 1;
+}
+
+#ifndef DOCKSPLIT_TEST
 #include <IOKit/IOKitLib.h>
 #include <IOKit/graphics/IOGraphicsLib.h>
 #include <IOKit/i2c/IOI2CInterface.h>
-static IOI2CConnectRef C;
-static int xfer(uint32_t a, uint8_t *b, int n, int wr) {
-    IOI2CRequest r; memset(&r,0,sizeof r);
-    r.sendTransactionType=kIOI2CNoTransactionType; r.replyTransactionType=kIOI2CNoTransactionType;
-    if (wr) { r.sendTransactionType=kIOI2CDisplayPortNativeTransactionType; r.sendAddress=a; r.sendBuffer=(vm_address_t)b; r.sendBytes=n; }
-    else { r.replyTransactionType=kIOI2CDisplayPortNativeTransactionType; r.replyAddress=a; r.replyBuffer=(vm_address_t)b; r.replyBytes=n; }
-    IOReturn k=IOI2CSendRequest(C,0,&r); return k?k:r.result;
+
+static IOI2CConnectRef bus;
+
+static bool send_request(IOI2CRequest *r) { return IOI2CSendRequest(bus, 0, r) == kIOReturnSuccess && r->result == kIOReturnSuccess; }
+
+static bool aux_read(uint32_t reg, uint8_t *buf, uint32_t len) {
+    IOI2CRequest r = {0};
+    r.sendTransactionType = kIOI2CNoTransactionType;
+    r.replyTransactionType = kIOI2CDisplayPortNativeTransactionType;
+    r.replyAddress = reg;
+    r.replyBuffer = (vm_address_t)buf;
+    r.replyBytes = len;
+    return send_request(&r) && r.replyBytes == len;
 }
-static int cmd(uint8_t c) {
-    if (c!=1&&c!=2&&c!=0x31&&c!=0x21) return -100;
-    c|=0x80; if (xfer(0x4B2,&c,1,1)) return -1;
-    for (int i=0;i<1000;i++){ uint8_t s[2]; if(xfer(0x4B2,s,2,0))return -1; if(!(s[0]&0x80))return s[1]; usleep(1000);} return -2;
+
+static bool aux_write(uint32_t reg, const uint8_t *buf, uint32_t len) {
+    IOI2CRequest r = {0};
+    r.replyTransactionType = kIOI2CNoTransactionType;
+    r.sendTransactionType = kIOI2CDisplayPortNativeTransactionType;
+    r.sendAddress = reg;
+    r.sendBuffer = (vm_address_t)buf;
+    r.sendBytes = len;
+    return send_request(&r);
 }
-static void le(uint32_t a, uint32_t v){ uint8_t b[4]={v,v>>8,v>>16,v>>24}; xfer(a,b,4,1); }
-static int rd(uint32_t a, uint8_t *o, int n){ for(int i=0;i<n;i+=16){ le(0x4BC,a+i); le(0x4B8,16); int r=cmd(0x31); if(r)return r; if(xfer(0x4C0,o+i,16,0))return -1;} return 0; }
-static void dump(uint32_t a,int n){ uint8_t b[1024]; int r=rd(a,b,n); if(r){printf("%06x: read error %d\n",a,r);return;}
-    for(int i=0;i<n;i+=16){ int z=1; for(int j=0;j<16;j++) if(b[i+j])z=0; if(z)continue; printf("%06x:",a+i); for(int j=0;j<16;j++)printf(" %02x",b[i+j]); puts(""); } }
-#define SIG 0x90000240u
-#define MODE 0x90000280u
-static int open_rc(void){ cmd(2); uint8_t k[5]={'P','R','I','U','S'}; xfer(0x4C0,k,5,1); le(0x4BC,0); le(0x4B8,5); return cmd(1); }
-static void close_rc(void){ le(0x4B8,0); cmd(2); }
-static int hub_getmode(void){ uint8_t a[16],b[16]; if(rd(SIG,a,16)||memcmp(a,"\x30\x00\x87\x83",4)||rd(MODE,b,16))return -1; return b[0]; }
-static int hub_setmode(uint8_t v){ if((v&15)!=0&&(v&15)!=2&&(v&15)!=3)return -100; xfer(0x4C0,&v,1,1); le(0x4BC,MODE); le(0x4B8,1); return cmd(0x21); }
-static int ext(size_t *widest){ CGDirectDisplayID d[8]; uint32_t n=0; int e=0; *widest=0; CGGetOnlineDisplayList(8,d,&n);
-    for(uint32_t i=0;i<n;i++){ if(CGDisplayIsBuiltin(d[i]))continue; e++; CFArrayRef a=CGDisplayCopyAllDisplayModes(d[i],0);
-        for(CFIndex j=0;a&&j<CFArrayGetCount(a);j++){size_t w=CGDisplayModeGetPixelWidth((CGDisplayModeRef)CFArrayGetValueAtIndex(a,j)); if(w>*widest)*widest=w;} if(a)CFRelease(a);} return e; }
-int main(int argc,char**argv){
-    const char *act=argc>1?argv[1]:"status";
-    io_iterator_t it; IOServiceGetMatchingServices(0,IOServiceMatching("IOFramebuffer"),&it); io_service_t s,p; int ok=0;
-    while(!ok&&(s=IOIteratorNext(it))){ io_name_t l=""; IORegistryEntryGetLocationInPlane(s,kIOServicePlane,l); if(!strcmp(l,"0"))continue;
-        if(IOFBCopyI2CInterfaceForBus(s,0,&p)||IOI2CInterfaceOpen(p,0,&C))continue; uint8_t o[3]; if(!xfer(0x500,o,3,0)&&o[0]==0x90&&o[1]==0xcc&&o[2]==0x24)ok=1; }
-    if(!ok){puts("Synaptics hub not found");return 1;}
-    uint8_t id[16]; if(xfer(0x500,id,16,0)||id[7]!=0x62||id[8]!=0x10){puts("Not a VMM6210, stopping");return 1;}
-    if(!strcmp(act,"sinks")){uint8_t k=0; if(xfer(0x200,&k,1,0))return 1; printf("%d\n",k&63); return 0;}
-    if(open_rc()){puts("vendor channel refused");close_rc();return 1;}
-    int m=hub_getmode(); size_t w; int e=ext(&w); printf("mode byte %02x | external displays %d, widest mode %zu\n",m,e,w);
-    if(m<0||((m&15)!=3&&(m&15)!=2&&(m&15)!=0)){puts("Settings do not match what is expected, stopping");close_rc();return 1;}
-    int want=!strcmp(act,"on")?2:!strcmp(act,"off")?3:!strcmp(act,"combined")?0:-1;
-    if(want>=0&&(m&15)!=want){ int r=hub_setmode((m&0xf0)|want); printf("write result %d, reads back %02x\n",r,hub_getmode()); 
-        int gone=0; for(int i=0;i<(argc>2?atoi(argv[2]):15);i++){ CFRunLoopRunInMode(kCFRunLoopDefaultMode,1,0); e=ext(&w); gone=e?0:gone+1; if(gone>=8){puts("monitor lost, undoing");hub_setmode(m);break;} }
-        printf("after wait: mode byte %02x | external displays %d, widest mode %zu\n",hub_getmode(),e,w); }
-    uint8_t c; xfer(0x200,&c,1,0); printf("monitors seen by dock: %d\n",c&63);
-    close_rc();
+
+// Find the external video port that has our hub on it. Other displays are only asked for their id.
+static bool connect_to_dock(void) {
+    io_iterator_t ports;
+    if (IOServiceGetMatchingServices(kIOMasterPortDefault, IOServiceMatching("IOFramebuffer"), &ports) != KERN_SUCCESS) return false;
+    bool found = false;
+    for (io_service_t port; !found && (port = IOIteratorNext(ports)); IOObjectRelease(port)) {
+        io_name_t location = "";
+        io_service_t interface;
+        IORegistryEntryGetLocationInPlane(port, kIOServicePlane, location);
+        if (!strcmp(location, "0") || IOFBCopyI2CInterfaceForBus(port, 0, &interface) != KERN_SUCCESS) continue; // 0 = built-in screen
+        if (IOI2CInterfaceOpen(interface, 0, &bus) == KERN_SUCCESS) {
+            found = is_vmm6210();
+            if (!found) IOI2CInterfaceClose(bus, 0);
+        }
+        IOObjectRelease(interface);
+    }
+    IOObjectRelease(ports);
+    return found;
 }
+
+// One process at a time. The lock lives in this user's private temp folder.
+static bool take_lock(void) {
+    char path[PATH_MAX];
+    const size_t n = confstr(_CS_DARWIN_USER_TEMP_DIR, path, sizeof path);
+    if (n == 0 || n > sizeof path || strlcat(path, "dockwide.lock", sizeof path) >= sizeof path) return false;
+    const int fd = open(path, O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0600);
+    if (fd < 0) return false;
+    for (int i = 0; i < 100; i++) { // up to 10 s; released when this process exits
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return true;
+        usleep(100000);
+    }
+    return false;
+}
+
+int main(int argc, char **argv) {
+    if (!take_lock()) return puts("another copy is using the dock"), 1;
+    if (!connect_to_dock()) return puts("no supported dock found"), 1;
+    const int result = run(argc > 1 ? argv[1] : "status");
+    IOI2CInterfaceClose(bus, 0);
+    return result;
+}
+#endif

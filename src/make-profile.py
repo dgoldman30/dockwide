@@ -4,7 +4,7 @@
 Reads the monitor's own EDID from this Mac, so nothing is hard-coded. The output contains your
 monitor's EDID (including its serial number): keep it local, don't commit it.
 """
-import plistlib, re, subprocess, sys
+import os, plistlib, re, subprocess, sys
 
 W, H, HBLANK, VBLANK, HFRONT, HSYNC, VFRONT, VSYNC = 3840, 1080, 160, 31, 48, 32, 3, 10
 CLOCK = round((W + HBLANK) * (H + VBLANK) * 60 / 10000)  # 266.64 MHz, in 10 kHz units
@@ -37,7 +37,7 @@ def patch(edid):
 
 
 def main(folder):
-    out = subprocess.run(["ioreg", "-lw0", "-r", "-c", "AppleDisplay"], capture_output=True, text=True).stdout
+    out = subprocess.run(["/usr/sbin/ioreg", "-lw0", "-r", "-c", "AppleDisplay"], capture_output=True, text=True).stdout
     edids = {bytes.fromhex(x) for x in re.findall(r'"IODisplayEDID" = <([0-9a-f]+)>', out)}
     if len(edids) != 1:
         sys.exit(f"Expected exactly one external display, found {len(edids)}. "
@@ -45,6 +45,7 @@ def main(folder):
     edid = edids.pop()
     vendor, product = int.from_bytes(edid[8:10], "big"), int.from_bytes(edid[10:12], "little")
     with open(f"{folder}/profile.plist", "wb") as f:
+        os.fchmod(f.fileno(), 0o600)  # it holds a serial number, so keep it to this user
         plistlib.dump({"DisplayVendorID": vendor, "DisplayProductID": product, "IODisplayEDID": patch(edid)}, f)
     with open(f"{folder}/monitor", "w") as f:
         f.write(f"{vendor:x} {product:x}\n")

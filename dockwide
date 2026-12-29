@@ -1,18 +1,31 @@
-#!/bin/zsh
-# Use two monitors as one 3840x1080 desktop.
-# usage: dockwide on | off | status      ("off" also stops the automatic turn-on until you use "on")
+#!/bin/zsh -f
+# Use two monitors on the dock as one 3840x1080 desktop.
+# usage: dockwide on | off | status      ("off" lasts until you use "on")
 # Order matters: set the dock's mode first, THEN start the wide picture. No firmware is changed.
 cd "${0:A:h}" || exit 1
-start() {
-  ./modes normal >/dev/null; sleep 1
-  ./docksplit on 2 | grep -E 'stopping|refused|not found|lost'
-  ./modes wide && return
-  ./docksplit off 1 >/dev/null
-  echo "The Mac isn't offering 3840x1080. Run ./setup.sh, then replug the dock (or restart)."; return 1
+export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+# The ids become part of a path used with sudo, so accept short hex numbers only.
+read_ids() {
+  [[ -f monitor && ! -L monitor ]] && read -r V P < monitor && [[ "$V" =~ '^[0-9a-f]{1,4}$' && "$P" =~ '^[0-9a-f]{1,4}$' ]]
 }
+read_ids || { echo "Run ./setup.sh first."; exit 1; }
+
+start() {
+  ./modes $V $P normal; sleep 1
+  ./docksplit on || return 1
+  sleep 2
+  ./modes $V $P wide && return
+  ./docksplit off
+  echo "Run ./setup.sh, then replug the dock (or restart)."
+  return 1
+}
+
 case "$1" in
   on) touch enabled; start ;;
-  auto) if ./docksplit status | grep -q 'mode byte 02' && [[ "$(./modes width)" == 3840 ]]; then echo "$(date '+%F %T') already on"; else echo "$(date '+%F %T') turning on"; start; fi ;;
-  off) rm -f enabled; ./modes normal; ./docksplit off 2 | tail -2 ;;
-  *) [[ -e enabled ]] && echo "automatic: on" || echo "automatic: off"; ./docksplit status; ./modes | grep native ;;
+  off) rm -f enabled; ./modes $V $P normal; ./docksplit off ;;
+  auto) # used by the menu bar app
+    [[ "$(./docksplit status)" == *"mode: split"* && "$(./modes $V $P width)" == 3840 ]] || { date '+%F %T turning on'; start } ;;
+  normal) ./modes $V $P normal ;;
+  status|"") [[ -e enabled ]] && echo "automatic: on" || echo "automatic: off"; ./docksplit status; echo "width: $(./modes $V $P width)" ;;
+  *) echo "usage: dockwide on | off | status"; exit 64 ;;
 esac

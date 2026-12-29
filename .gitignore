@@ -2,9 +2,8 @@
 docksplit
 modes
 menubar
-probe
 
-# made on your Mac; profile.plist holds your monitor serial number
+# made on your Mac; profile.plist holds your monitor's serial number
 profile.plist
 monitor
 enabled
