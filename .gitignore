@@ -1,0 +1,12 @@
+# built locally
+docksplit
+modes
+menubar
+probe
+
+# made on your Mac; profile.plist holds your monitor serial number
+profile.plist
+monitor
+enabled
+log.txt
+.DS_Store

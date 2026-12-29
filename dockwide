@@ -1,0 +1,18 @@
+#!/bin/zsh
+# Use two monitors as one 3840x1080 desktop.
+# usage: dockwide on | off | status      ("off" also stops the automatic turn-on until you use "on")
+# Order matters: set the dock's mode first, THEN start the wide picture. No firmware is changed.
+cd "${0:A:h}" || exit 1
+start() {
+  ./modes normal >/dev/null; sleep 1
+  ./docksplit on 2 | grep -E 'stopping|refused|not found|lost'
+  ./modes wide && return
+  ./docksplit off 1 >/dev/null
+  echo "The Mac isn't offering 3840x1080. Run ./setup.sh, then replug the dock (or restart)."; return 1
+}
+case "$1" in
+  on) touch enabled; start ;;
+  auto) if ./docksplit status | grep -q 'mode byte 02' && [[ "$(./modes width)" == 3840 ]]; then echo "$(date '+%F %T') already on"; else echo "$(date '+%F %T') turning on"; start; fi ;;
+  off) rm -f enabled; ./modes normal; ./docksplit off 2 | tail -2 ;;
+  *) [[ -e enabled ]] && echo "automatic: on" || echo "automatic: off"; ./docksplit status; ./modes | grep native ;;
+esac
