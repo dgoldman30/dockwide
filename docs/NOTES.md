@@ -16,6 +16,15 @@
 - `IODisplayCreateInfoDictionary` in IOKit only reads `/System/Library/Displays`. CoreDisplay reads `/Library/Displays`. Checking with the first one makes a working profile look ignored.
 - Reading the hub's flash returned only `ff`, so the firmware itself was never examined. The mode byte was identified by analogy and by testing.
 
-## Apple silicon (not started)
-- Hub access would go through `IODPDevice` instead of `IOI2CInterface`. DockDesk's `Sources/CDock/cdock.c` is an example, but its hub addresses are for a different chip.
-- Apple silicon is reported to ignore `/Library/Displays` profiles, so the wide mode needs another route. See [debakarr/edid-override](https://github.com/debakarr/edid-override) and [matthewrball/linklite](https://github.com/matthewrball/linklite).
+## Apple silicon (written, never run on real hardware)
+- Hub access uses the private `IODPDevice` calls on `DCPDPDeviceProxy`, as DockDesk does. The hub commands and safety checks are the same code as on Intel.
+- Apple silicon is reported to ignore `/Library/Displays`, so `src/edid.c` lends macOS the profile at run time with `IOAVServiceSetVirtualEDIDMode`, as edid-override does. It is lost on unplug, so the menu bar app applies it again.
+- Order: profile (the display reconnects), then split, then the wide picture.
+- `./edid reset` goes back to the monitor's own data. Unplugging the dock should too.
+
+Still unknown:
+1. Whether the hub answers `IODPDevice` calls on an M1.
+2. Whether macOS offers 3840x1080 after the profile is applied.
+3. Whether the split survives the wide picture starting.
+
+If it fails, `./dockwide status` and the last lines of `log.txt` show which one.

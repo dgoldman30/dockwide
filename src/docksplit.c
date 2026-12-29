@@ -123,6 +123,40 @@ static int run(const char *action) {
 
 #ifndef DOCKSPLIT_TEST
 #include <IOKit/IOKitLib.h>
+
+#if defined(__arm64__)
+#include <dlfcn.h>
+// Apple silicon: private IOKit calls, as used by github.com/chdominguez/DockDesk (LGPL-2.1-or-later).
+static CFTypeRef bus;
+static CFTypeRef (*dp_create)(CFAllocatorRef, io_service_t);
+static IOReturn (*dp_read)(CFTypeRef, uint32_t, void *, uint32_t);
+static IOReturn (*dp_write)(CFTypeRef, uint32_t, const void *, uint32_t);
+
+static bool aux_read(uint32_t reg, uint8_t *buf, uint32_t len) { return dp_read(bus, reg, buf, len) == kIOReturnSuccess; }
+static bool aux_write(uint32_t reg, const uint8_t *buf, uint32_t len) { return dp_write(bus, reg, buf, len) == kIOReturnSuccess; }
+
+static bool connect_to_dock(void) {
+    *(void **)&dp_create = dlsym(RTLD_DEFAULT, "IODPDeviceCreateWithService");
+    *(void **)&dp_read = dlsym(RTLD_DEFAULT, "IODPDeviceReadDPCD");
+    *(void **)&dp_write = dlsym(RTLD_DEFAULT, "IODPDeviceWriteDPCD");
+    if (!dp_create || !dp_read || !dp_write) return puts("this macOS version doesn't have the calls needed"), false;
+    io_iterator_t devices;
+    if (IOServiceGetMatchingServices(kIOMasterPortDefault, IOServiceMatching("DCPDPDeviceProxy"), &devices) != KERN_SUCCESS) return false;
+    bool found = false;
+    for (io_service_t device; !found && (device = IOIteratorNext(devices)); IOObjectRelease(device)) {
+        CFTypeRef where = IORegistryEntryCreateCFProperty(device, CFSTR("Location"), kCFAllocatorDefault, 0);
+        const bool external = where && CFEqual(where, CFSTR("External"));
+        if (where) CFRelease(where);
+        if (!external || !(bus = dp_create(kCFAllocatorDefault, device))) continue;
+        found = is_vmm6210();
+        if (!found) CFRelease(bus);
+    }
+    IOObjectRelease(devices);
+    return found;
+}
+static void disconnect(void) { CFRelease(bus); }
+
+#else // Intel
 #include <IOKit/graphics/IOGraphicsLib.h>
 #include <IOKit/i2c/IOI2CInterface.h>
 
@@ -169,6 +203,8 @@ static bool connect_to_dock(void) {
     IOObjectRelease(ports);
     return found;
 }
+static void disconnect(void) { IOI2CInterfaceClose(bus, 0); }
+#endif
 
 // One process at a time. The lock lives in this user's private temp folder.
 static bool take_lock(void) {
@@ -188,7 +224,7 @@ int main(int argc, char **argv) {
     if (!take_lock()) return puts("another copy is using the dock"), 1;
     if (!connect_to_dock()) return puts("no supported dock found"), 1;
     const int result = run(argc > 1 ? argv[1] : "status");
-    IOI2CInterfaceClose(bus, 0);
+    disconnect();
     return result;
 }
 #endif

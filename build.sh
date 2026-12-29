@@ -7,6 +7,7 @@ pids=()
 ( T=$(mktemp -d) && trap 'rm -rf "$T"' EXIT && clang $W[2,-2] -g -fsanitize=address,undefined tests/fake_hub_test.c -o $T/test && $T/test ) & pids+=($!)
 clang $W src/docksplit.c -o docksplit -framework IOKit -framework CoreFoundation & pids+=($!)
 clang $W src/modes.c -o modes -framework ApplicationServices -F/System/Library/PrivateFrameworks -framework SkyLight & pids+=($!)
+[[ "$(uname -m)" != arm64 ]] || { clang $W src/edid.c -o edid -framework IOKit -framework CoreFoundation & pids+=($!) }
 swiftc -O -warnings-as-errors src/menubar.swift -o menubar & pids+=($!)
 failed=0
 for p in $pids; do wait $p || failed=1; done

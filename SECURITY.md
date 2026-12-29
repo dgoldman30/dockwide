@@ -4,7 +4,7 @@
 Please use **Security > Report a vulnerability** on GitHub. This is a small project looked after by one person, so replies may take a few days.
 
 ## What this software can do
-- **Runs as you, not as root.** `sudo` is used only by `setup.sh` to create one display profile and by `uninstall.sh` to remove it. The ids that form its path must be 1-4 hex digits.
+- **Runs as you, not as root.** `sudo` is used only on Intel, by `setup.sh` to create one display profile and by `uninstall.sh` to remove it. The ids that form its path must be 1-4 hex digits.
 - **No network access.** The code opens no connections, collects nothing and updates nothing.
 - **No special macOS permissions.** No Screen Recording, Accessibility, kernel extension or disabled System Integrity Protection.
 - **No third-party dependencies.** Only what ships with macOS and Apple's Command Line Tools.
@@ -15,7 +15,7 @@ Please use **Security > Report a vulnerability** on GitHub. This is a small proj
 - **Undocumented interfaces.** The dock protocol and part of the display API are not public. The mode byte's meaning was worked out by analogy and testing on one dock, with one hub firmware version.
 - **A dock that lies.** Checks rely on what the hub reports about itself.
 
-`profile.plist` contains your monitor's serial number. It is readable only by you and ignored by git. The installed copy in `/Library/Displays` can be read by other users of the same Mac.
+`profile.plist`, `original.edid` and `wide.edid` contain your monitor's serial number. They are readable only by you and ignored by git. On Intel, the installed copy in `/Library/Displays` can be read by other users of the same Mac.
 
 ## Automated checks
 Every push builds with warnings as errors, runs the simulated dock tests with memory checkers on, and scans the C, Python and workflow files with CodeQL. CodeQL also runs weekly. The Swift app and shell scripts are not covered by CodeQL.

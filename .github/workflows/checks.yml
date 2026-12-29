@@ -1,7 +1,7 @@
 name: checks
 on:
   push:
-    branches: [main]
+    branches: [main, apple-silicon]
   pull_request:
   schedule:
     - cron: "17 6 * * 1" # weekly, so new CodeQL rules run on old code
@@ -10,7 +10,11 @@ permissions: {}
 
 jobs:
   build:
-    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-15] # Intel, Apple silicon
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -19,6 +23,11 @@ jobs:
         with:
           persist-credentials: false
       - run: ./build.sh
+      - name: Tools start and stop cleanly without a dock
+        run: |
+          ./docksplit status | tee out.txt || true
+          grep -q "no supported dock found" out.txt
+          if [ -x edid ]; then ./edid reset | tee out.txt || true; grep -q "no external display found" out.txt; fi
       - name: Scripts parse
         run: for f in *.sh dockwide; do /bin/zsh -n "$f"; done
 

@@ -10,19 +10,32 @@ read_ids() {
 }
 read_ids || { echo "Run ./setup.sh first."; exit 1; }
 
+ARM=0; [[ "$(uname -m)" == arm64 ]] && ARM=1
+
 start() {
+  if (( ARM )); then
+    # Lending macOS the profile makes the display reconnect, so do it before touching the dock.
+    ./edid apply wide.edid || return 1
+    for i in {1..15}; do sleep 1; ./modes $V $P width >/dev/null && break; done
+    sleep 2
+  fi
   ./modes $V $P normal; sleep 1
-  ./docksplit on || return 1
-  sleep 2
-  ./modes $V $P wide && return
-  ./docksplit off
-  echo "Run ./setup.sh, then replug the dock (or restart)."
+  ./docksplit on || { stop; return 1; }
+  for i in {1..5}; do sleep 2; ./modes $V $P wide && return; done
+  stop
+  echo "The wide mode didn't start. Run ./setup.sh, then replug the dock (or restart)."
   return 1
+}
+
+stop() {
+  ./modes $V $P normal
+  (( ARM )) && ./edid reset
+  ./docksplit off
 }
 
 case "$1" in
   on) touch enabled; start ;;
-  off) rm -f enabled; ./modes $V $P normal; ./docksplit off ;;
+  off) rm -f enabled; stop ;;
   auto) # used by the menu bar app
     [[ "$(./docksplit status)" == *"mode: split"* && "$(./modes $V $P width)" == 3840 ]] || { date '+%F %T turning on'; start } ;;
   normal) ./modes $V $P normal ;;
